@@ -13,6 +13,6 @@
     "noEmit": true,
     "types": ["vitest/globals"]
   },
-  "include": ["server/**/*.ts", "tests/**/*.ts"],
+  "include": ["scripts/**/*.ts", "server/**/*.ts", "tests/**/*.ts"],
   "exclude": ["node_modules", "client", "public", "dist"]
 }

@@ -26,8 +26,15 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Generate Prisma Client
-        run: pnpm exec prisma generate
+      - name: Verify SQLite migrations
+        run: |
+          env -u DATABASE_URL pnpm migrate
+          test -f data/app.db
+
+          trap 'rm -f prisma/.env' EXIT
+          printf '%s\n' 'DATABASE_URL=file:../data/schema-env.db' > prisma/.env
+          env -u DATABASE_URL pnpm migrate
+          test -f data/schema-env.db
 
       - name: Build SPA
         run: pnpm build:ui

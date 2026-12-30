@@ -10,7 +10,7 @@
   "scripts": {
     "start": "tsx server/index.ts",
     "dev": "tsx watch server/index.ts",
-    "migrate": "node scripts/update-provider.mjs && prisma generate && prisma db push",
+    "migrate": "tsx scripts/migrate.ts",
     "typecheck": "tsc --noEmit",
     "release": "node scripts/release.mjs",
     "build:ui": "pnpm -F watasu-frontend build",
