@@ -35,7 +35,9 @@
 
   // Wait
   const waitLabel = document.getElementById('wait-label');
+  const shareSection = document.getElementById('share-section');
   const shareLinkText = document.getElementById('share-link-text');
+  const shareQr = document.getElementById('share-qr');
   const roomIdDisplay = document.getElementById('room-id-display');
   const btnCopyLink = document.getElementById('btn-copy-link');
   const btnCancelWait = document.getElementById('btn-cancel-wait');
@@ -220,7 +222,9 @@
           waitLabel.textContent = '受信者を待っています';
           shareLinkText.textContent = link;
           roomIdDisplay.textContent = msg.room;
+          shareSection.classList.remove('hidden');
           showView('wait');
+          showShareQr(link);
 
           if (msg.peers === 2 && !pc) {
             await setupPC(true);
@@ -440,6 +444,19 @@
     `;
   }
 
+  async function showShareQr(link) {
+    const connection = ws;
+    try {
+      const { createRoomQr } = await import('/spa/room-qr.js');
+      const src = await createRoomQr(link);
+      if (ws !== connection || shareLinkText.textContent !== link) return;
+      shareQr.src = src;
+      shareQr.classList.remove('hidden');
+    } catch (error) {
+      console.warn('受信リンクのQRコードを生成できませんでした', error);
+    }
+  }
+
   // --- Reset ---
   function reset() {
     if (pc) { pc.close(); pc = null; }
@@ -452,6 +469,9 @@
     recvBytes = 0;
     recvItemEl = null;
 
+    shareSection.classList.add('hidden');
+    shareQr.classList.add('hidden');
+    shareQr.removeAttribute('src');
     receivedList.innerHTML = '<p class="empty-msg">ファイルの受信を待っています...</p>';
     sendProgressWrap?.classList.add('hidden');
     sendArea?.classList.add('hidden');
