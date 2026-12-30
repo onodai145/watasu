@@ -1,7 +1,7 @@
 import { PrismaClient } from '@prisma/client'
+import { configureDatabaseUrl } from './database-url'
 
-// DATABASE_URL 未設定なら SQLite をデフォルトとして使用
-process.env.DATABASE_URL ??= 'file:../data/app.db'
+configureDatabaseUrl()
 
 const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient }
 

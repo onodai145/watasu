@@ -307,7 +307,7 @@ server {
 │   ├── vite.config.ts
 │   └── tsconfig.json
 ├── scripts/
-│   └── update-provider.mjs    # DB_TYPE から Prisma provider を自動設定
+│   └── migrate.ts            # DATABASE_URL に合わせて Prisma スキーマを適用
 ├── public/                    # 静的ファイル
 │   ├── index.html             # メインアプリ（P2P 転送 UI）
 │   ├── app.js                 # WebRTC・UI ロジック
