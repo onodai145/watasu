@@ -69,7 +69,7 @@
     <div id="view-wait" class="hidden">
       <div class="panel">
         <p id="wait-label" class="wait-label">受信者を待っています</p>
-        <div class="share-section">
+        <div id="share-section" class="share-section hidden">
           <p class="share-hint">このリンクを受信者に共有してください</p>
           <div class="share-box">
             <span id="share-link-text" class="share-link"></span>
@@ -84,6 +84,7 @@
             <span class="text-muted">ルームID:</span>
             <strong id="room-id-display" class="room-id-val"></strong>
           </div>
+          <img id="share-qr" class="share-qr hidden" width="240" height="240" alt="受信リンクのQRコード">
         </div>
         <div class="spinner-wrap"><div class="spinner"></div></div>
         <button id="btn-cancel-wait" class="btn btn-ghost">キャンセル</button>
