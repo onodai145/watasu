@@ -63,14 +63,7 @@
   let myRole = null;
   let toastTimer = null;
 
-  // Receive state
-  let recvMeta = null;
-  let recvChunks = [];
-  let recvBytes = 0;
-  let recvItemEl = null;
-
-  // Send state
-  let sendStartTime = null;
+  let sendQueue = Promise.resolve();
 
   // --- Init ---
   async function init() {
@@ -321,35 +314,67 @@
 
   // --- DataChannel ---
   function setupDataChannel(ch) {
+    sendQueue = Promise.resolve();
+    let incoming = null;
     ch.binaryType = 'arraybuffer';
     ch.onmessage = (e) => {
+      if (ch !== dataChannel) return;
       if (typeof e.data === 'string') {
-        recvMeta = JSON.parse(e.data);
-        recvChunks = [];
-        recvBytes = 0;
-        recvItemEl = createReceivingItem(recvMeta);
-      } else {
-        recvChunks.push(e.data);
-        recvBytes += e.data.byteLength;
-        const pct = Math.round((recvBytes / recvMeta.size) * 100);
-        updateReceivingItem(recvItemEl, pct);
-        if (recvBytes >= recvMeta.size) {
-          finalizeReceive(recvItemEl, recvMeta, new Blob(recvChunks, { type: recvMeta.type }));
-          recvMeta = null;
-          recvChunks = [];
+        if (incoming) {
+          failReceive(incoming.el);
+          incoming = null;
         }
+        let meta;
+        try {
+          meta = JSON.parse(e.data);
+        } catch {
+          return;
+        }
+        if (typeof meta?.name !== 'string' || typeof meta.type !== 'string' ||
+            !Number.isSafeInteger(meta.size) || meta.size < 0) return;
+
+        incoming = { meta, chunks: [], bytes: 0, el: createReceivingItem(meta) };
+      } else {
+        if (!incoming) return;
+        incoming.bytes += e.data.byteLength;
+        if (incoming.bytes > incoming.meta.size) {
+          failReceive(incoming.el);
+          incoming = null;
+          return;
+        }
+        incoming.chunks.push(e.data);
+      }
+
+      const { meta, chunks, bytes, el } = incoming;
+      if (bytes === meta.size) {
+        finalizeReceive(el, meta, new Blob(chunks, { type: meta.type }));
+        incoming = null;
+      } else {
+        updateReceivingItem(el, bytes, meta.size);
       }
     };
   }
 
   // --- Send file ---
   function sendFile(file) {
-    if (!dataChannel || dataChannel.readyState !== 'open') {
+    const ch = dataChannel;
+    if (ch?.readyState !== 'open') {
       showToast('接続されていません', 'error');
       return;
     }
 
-    dataChannel.send(JSON.stringify({
+    sendQueue = sendQueue.then(() => transferFile(ch, file)).catch(() => {
+      if (ch !== dataChannel) return;
+      sendSpeed.textContent = '送信に失敗しました';
+      showToast('ファイルの送信に失敗しました', 'error');
+    });
+  }
+
+  async function transferFile(ch, file) {
+    const isOpen = () => ch === dataChannel && ch.readyState === 'open';
+    if (!isOpen()) return;
+
+    ch.send(JSON.stringify({
       name: file.name,
       size: file.size,
       type: file.type || 'application/octet-stream',
@@ -362,46 +387,33 @@
     sendProgressWrap.classList.remove('hidden');
 
     let offset = 0;
-    sendStartTime = Date.now();
-    let lastTime = Date.now();
+    const startTime = Date.now();
+    let lastTime = startTime;
     let lastBytes = 0;
-    const reader = new FileReader();
 
-    function readChunk() {
-      reader.readAsArrayBuffer(file.slice(offset, offset + CHUNK_SIZE));
-    }
-
-    reader.onload = (e) => {
-      function trySend() {
-        if (!dataChannel || dataChannel.readyState !== 'open') return;
-        if (dataChannel.bufferedAmount > CHUNK_SIZE * 8) {
-          setTimeout(trySend, 10);
-          return;
-        }
-        dataChannel.send(e.target.result);
-        offset += e.target.result.byteLength;
-
-        const pct = Math.min(100, Math.round((offset / file.size) * 100));
-        sendBar.style.width = pct + '%';
-        sendPercent.textContent = pct + '%';
-
-        const now = Date.now();
-        if (now - lastTime >= 500) {
-          sendSpeed.textContent = formatBytes((offset - lastBytes) / ((now - lastTime) / 1000)) + '/s';
-          lastTime = now;
-          lastBytes = offset;
-        }
-
-        if (offset < file.size) {
-          readChunk();
-        } else {
-          sendSpeed.textContent = '完了 (' + formatBytes(file.size / ((Date.now() - sendStartTime) / 1000)) + '/s 平均)';
-        }
+    do {
+      const chunk = await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
+      while (isOpen() && ch.bufferedAmount > CHUNK_SIZE * 8) {
+        await new Promise(resolve => setTimeout(resolve, 10));
       }
-      trySend();
-    };
+      if (!isOpen()) return;
+      ch.send(chunk);
+      offset += chunk.byteLength;
 
-    readChunk();
+      const pct = file.size === 0 ? 100 : Math.round((offset / file.size) * 100);
+      sendBar.style.width = pct + '%';
+      sendPercent.textContent = pct + '%';
+
+      const now = Date.now();
+      if (now - lastTime >= 500) {
+        sendSpeed.textContent = formatBytes((offset - lastBytes) / ((now - lastTime) / 1000)) + '/s';
+        lastTime = now;
+        lastBytes = offset;
+      }
+    } while (offset < file.size);
+
+    const elapsed = Math.max(1, Date.now() - startTime) / 1000;
+    sendSpeed.textContent = '完了 (' + formatBytes(file.size / elapsed) + '/s 平均)';
   }
 
   // --- Receive UI ---
@@ -423,11 +435,16 @@
     return el;
   }
 
-  function updateReceivingItem(el, pct) {
-    if (!el) return;
+  function updateReceivingItem(el, bytes, size) {
+    const pct = Math.floor((bytes / size) * 100);
     el.querySelector('.recv-fill').style.width = pct + '%';
-    el.querySelector('.file-size').textContent =
-      `${formatBytes((pct / 100) * (recvMeta?.size || 0))} / ${formatBytes(recvMeta?.size || 0)}`;
+    el.querySelector('.file-size').textContent = `${formatBytes(bytes)} / ${formatBytes(size)}`;
+  }
+
+  function failReceive(el) {
+    el.classList.remove('receiving');
+    el.querySelector('.file-size').textContent = '受信に失敗しました';
+    el.querySelector('.recv-bar-wrap').remove();
   }
 
   function finalizeReceive(el, meta, blob) {
@@ -459,15 +476,12 @@
 
   // --- Reset ---
   function reset() {
+    dataChannel = null;
+    sendQueue = Promise.resolve();
     if (pc) { pc.close(); pc = null; }
     if (ws) { ws.close(); ws = null; }
-    dataChannel = null;
     currentRoom = null;
     myRole = null;
-    recvMeta = null;
-    recvChunks = [];
-    recvBytes = 0;
-    recvItemEl = null;
 
     shareSection.classList.add('hidden');
     shareQr.classList.add('hidden');
