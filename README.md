@@ -49,6 +49,31 @@ cd client && pnpm typecheck    # フロントエンド（client/src/**）
 
 ## Docker で起動
 
+### 配布イメージ
+
+GitHub Container Registry の `ghcr.io/onodai145/watasu` から `linux/amd64` イメージを取得できます。
+`IMAGE_TAG` に [GitHub Releases](https://github.com/onodai145/watasu/releases) のタグを指定してください。
+
+```bash
+cp .env.example .env
+# .env を編集（SESSION_SECRET は必ず変更）
+IMAGE_TAG=v1.0.0  # 利用するリリースタグに置き換える
+
+docker pull "ghcr.io/onodai145/watasu:${IMAGE_TAG}"
+docker run -d --name watasu --restart unless-stopped \
+  --env-file .env -p 3000:3000 -v watasu-data:/app/data \
+  "ghcr.io/onodai145/watasu:${IMAGE_TAG}"
+```
+
+初回は http://localhost:3000/setup で管理者アカウントを作成します。
+SQLite ファイルは `watasu-data` ボリュームに保存されます。
+
+GitHub Release を公開すると、GitHub Actions が同じタグのイメージをビルドし、起動確認後に GHCR へ push します。
+初回の push 後、管理者は GHCR のパッケージ設定で可視性を `Public` に変更してください。認証なしで pull できるようになります。
+[GitHub Packages の可視性設定](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
+
+### ソースからビルド
+
 ```bash
 cp .env.example .env
 # .env を編集（SESSION_SECRET は必ず変更）
