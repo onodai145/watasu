@@ -52,7 +52,7 @@ cd client && pnpm typecheck    # フロントエンド（client/src/**）
 ### 配布イメージ
 
 GitHub Container Registry の `ghcr.io/onodai145/watasu` から `linux/amd64` イメージを取得できます。
-`IMAGE_TAG` に [GitHub Releases](https://github.com/onodai145/watasu/releases) のタグを指定し、空の作業ディレクトリで実行してください。
+`IMAGE_TAG` に [GHCR パッケージ](https://github.com/onodai145/watasu/pkgs/container/watasu) のバージョンタグを指定し、空の作業ディレクトリで実行してください。
 
 ```bash
 IMAGE_TAG=v1.0.0  # 利用するリリースタグに置き換える
@@ -68,7 +68,17 @@ docker run -d --name watasu --restart unless-stopped \
 初回は http://localhost:3000/setup で管理者アカウントを作成します。
 SQLite ファイルは `watasu-data` ボリュームに保存されます。
 
-`v1.0.0` のような Docker で有効なタグで GitHub Release を公開すると、GitHub Actions が同じタグのイメージをビルドし、起動確認後に GHCR へ push します。
+#### イメージをリリースする
+
+`main` のリリース対象に `v1.0.0` のような `vMAJOR.MINOR.PATCH` 形式のタグを付けて push します。
+GitHub Actions が同じタグのイメージをビルドし、起動確認後に GHCR へ push します。
+
+```bash
+git fetch origin main
+git tag -a -m 'v1.0.0' v1.0.0 origin/main
+git push origin v1.0.0
+```
+
 初回の push 後、管理者は GHCR のパッケージ設定で可視性を `Public` に変更してください。認証なしで pull できるようになります。
 [GitHub Packages の可視性設定](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
 
