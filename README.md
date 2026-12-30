@@ -49,6 +49,44 @@ cd client && pnpm typecheck    # フロントエンド（client/src/**）
 
 ## Docker で起動
 
+### 配布イメージ
+
+GitHub Container Registry の `ghcr.io/onodai145/watasu` から `linux/amd64` イメージを取得できます。
+`IMAGE_TAG` に [GHCR パッケージ](https://github.com/onodai145/watasu/pkgs/container/watasu) のバージョンタグを指定し、空の作業ディレクトリで実行してください。
+
+```bash
+IMAGE_TAG=v1.0.0  # 利用するリリースタグに置き換える
+curl -fL "https://raw.githubusercontent.com/onodai145/watasu/${IMAGE_TAG}/.env.example" -o .env
+# .env を編集（SESSION_SECRET は openssl rand -hex 32 で生成した値に変更）
+
+docker pull "ghcr.io/onodai145/watasu:${IMAGE_TAG}"
+docker run -d --name watasu --restart unless-stopped \
+  --env-file .env -p 127.0.0.1:3000:3000 -v watasu-data:/app/data \
+  "ghcr.io/onodai145/watasu:${IMAGE_TAG}"
+```
+
+初回は http://localhost:3000/setup で管理者アカウントを作成します。
+SQLite ファイルは `watasu-data` ボリュームに保存されます。
+
+#### イメージをリリースする
+
+リリースするバージョンにルートの `package.json` の `version` を更新し、PR を `main` にマージします。
+初回に現在の `1.0.0` をリリースする場合は、その値を使えます。
+
+```bash
+git switch main
+git pull --ff-only origin main
+pnpm release
+```
+
+スクリプトは `origin/main` の最新コミットから `version` を読み取り、そのコミットを指す `vMAJOR.MINOR.PATCH` タグを push します。
+GitHub Actions が同じタグのイメージをビルドし、起動確認後に GHCR へ push します。
+
+初回の push 後、管理者は GHCR のパッケージ設定で可視性を `Public` に変更してください。認証なしで pull できるようになります。
+[GitHub Packages の可視性設定](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
+
+### ソースからビルド
+
 ```bash
 cp .env.example .env
 # .env を編集（SESSION_SECRET は必ず変更）
