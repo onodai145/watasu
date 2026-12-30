@@ -70,14 +70,17 @@ SQLite ファイルは `watasu-data` ボリュームに保存されます。
 
 #### イメージをリリースする
 
-`main` のリリース対象に `v1.0.0` のような `vMAJOR.MINOR.PATCH` 形式のタグを付けて push します。
-GitHub Actions が同じタグのイメージをビルドし、起動確認後に GHCR へ push します。
+リリースするバージョンにルートの `package.json` の `version` を更新し、PR を `main` にマージします。
+初回に現在の `1.0.0` をリリースする場合は、その値を使えます。
 
 ```bash
-git fetch origin main
-git tag -a -m 'v1.0.0' v1.0.0 origin/main
-git push origin v1.0.0
+git switch main
+git pull --ff-only origin main
+pnpm release
 ```
+
+スクリプトは `origin/main` の最新コミットから `version` を読み取り、そのコミットを指す `vMAJOR.MINOR.PATCH` タグを push します。
+GitHub Actions が同じタグのイメージをビルドし、起動確認後に GHCR へ push します。
 
 初回の push 後、管理者は GHCR のパッケージ設定で可視性を `Public` に変更してください。認証なしで pull できるようになります。
 [GitHub Packages の可視性設定](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
