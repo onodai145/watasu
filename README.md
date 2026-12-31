@@ -26,7 +26,7 @@ WebRTC DataChannel によるブラウザ間 P2P ファイル転送アプリ。
 ## 開発
 
 ```bash
-pnpm migrate    # DB スキーマ適用（初回・DATABASE_URL 変更後に実行）
+pnpm migrate    # DB スキーマ適用（初回・スキーマ更新・DATABASE_URL 変更後に実行）
 
 # ターミナル1: Hono サーバー（ファイル変更時に自動再起動）
 pnpm dev
@@ -126,8 +126,10 @@ pnpm start
 
 http://localhost:3000 にアクセス。
 
+既存の非 Docker 環境を更新する場合も、起動前に `pnpm migrate` を実行してください。
+
 初回起動時はユーザーが 0 人のため、http://localhost:3000/setup にアクセスして管理者アカウントを作成します。  
-一度ユーザーが作成されると `/setup` は自動的に無効化されます。
+`/setup` は、初期化が完了した環境や既存ユーザーがいる環境では無効です。初期化完了後にユーザーが0人になっても再有効化されません。
 
 その後 http://localhost:3000/admin で管理画面にアクセスできます。
 
@@ -191,7 +193,7 @@ DATABASE_URL=mysql://user:password@localhost:3306/mydb
 リダイレクト URI は `{BASE_URL}/auth/callback` に設定してください。
 
 **ユーザープロビジョニング**  
-初回ログイン時に自動でユーザーレコードを作成します。DB にユーザーが0人の状態での最初の OIDC ログインは `admin` ロールで作成されます。2回目以降のログイン時は表示名・メールアドレスを IdP の最新情報に同期します。ロールの変更は管理画面から行えます。
+初回ログイン時に自動でユーザーレコードを作成します。未初期化でユーザーがいない DB では、`/setup` と OIDC のうち先に初期化を完了した経路で初回管理者を作成します。初期化後の新規 OIDC ユーザーは `user` ロールになります。2回目以降のログイン時は表示名・メールアドレスを IdP の最新情報に同期します。ロールの変更は管理画面から行えます。
 
 対応プロバイダ例：
 
@@ -331,7 +333,7 @@ server {
 | `GET /` | 誰でも（受信者として利用可能） |
 | `GET /login` | 誰でも |
 | `GET /register` | `ALLOW_REGISTRATION=true` のときのみ |
-| `GET /setup` | ユーザーが 0 人のときのみ |
+| `GET /setup` | 未初期化かつユーザーが0人のときのみ |
 | WebSocket `role=sender` | ログイン済みユーザーのみ |
 | WebSocket `role=receiver` | 誰でも |
 | `GET /admin` | `admin` ロールのみ |

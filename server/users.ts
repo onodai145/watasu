@@ -4,12 +4,13 @@ import { EventEmitter } from 'node:events'
 import { authenticator } from 'otplib'
 import { prisma } from './prisma'
 import { UserError } from './errors'
-import type { User } from '@prisma/client'
+import { Prisma, type User } from '@prisma/client'
 
 export type { User }
 export type SafeUser = Omit<User, 'password_hash' | 'totp_secret'>
 
 const BCRYPT_ROUNDS = 12
+const INITIAL_SETUP_KEY = { id: 1 }
 authenticator.options = { window: 1 }
 
 export const VALID_ROLES = ['user', 'admin'] as const
@@ -45,27 +46,88 @@ export async function findActiveUser(id: string): Promise<SafeUser | null> {
   })
 }
 
-export async function createUser({ username, displayName, email, password, role = 'user' }: {
+type LocalCredentials = {
   username: string
   displayName?: string
-  email?: string
   password: string
+}
+
+async function localUserData({ username, displayName, password }: LocalCredentials) {
+  return {
+    id: crypto.randomUUID(),
+    username,
+    display_name: displayName ?? username,
+    password_hash: await bcrypt.hash(password, BCRYPT_ROUNDS),
+    created_at: new Date(),
+  }
+}
+
+export async function createUser({ email, role = 'user', ...credentials }: LocalCredentials & {
+  email?: string
   role?: string
 }): Promise<SafeUser> {
   if (!(VALID_ROLES as readonly string[]).includes(role)) throw new Error(`Invalid role: ${role}`)
   return prisma.user.create({
     data: {
-      id:           crypto.randomUUID(),
-      username,
-      display_name: displayName ?? username,
-      email:        email ?? null,
-      password_hash: await bcrypt.hash(password, BCRYPT_ROUNDS),
+      ...await localUserData(credentials),
+      email: email ?? null,
       role,
-      enabled:      true,
-      created_at:   new Date(),
     },
     select: safeSelect,
   })
+}
+
+function isUniqueConflict(error: unknown): boolean {
+  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002'
+}
+
+function findInitialSetup() {
+  return prisma.initialSetup.findUnique({ where: INITIAL_SETUP_KEY })
+}
+
+export async function isSetupAvailable(): Promise<boolean> {
+  if (await findInitialSetup()) return false
+  return !(await prisma.user.findFirst({ select: { id: true } }))
+}
+
+export async function recordExistingSetup(): Promise<void> {
+  if (await findInitialSetup()) return
+  if (!(await prisma.user.findFirst({ select: { id: true } }))) return
+
+  try {
+    await prisma.initialSetup.create({ data: INITIAL_SETUP_KEY })
+  } catch (error) {
+    if (!isUniqueConflict(error)) throw error
+  }
+}
+
+async function persistInitialAdmin(data: Prisma.UserCreateInput): Promise<SafeUser | null> {
+  try {
+    return await prisma.$transaction(async (tx) => {
+      // 固定の主キーで初期化を排他し、ユーザー作成と同時に確定する。
+      await tx.initialSetup.create({ data: INITIAL_SETUP_KEY })
+      if (await tx.user.findFirst({ select: { id: true } })) return null
+      return tx.user.create({ data: { ...data, role: 'admin' }, select: safeSelect })
+    })
+  } catch (error) {
+    if (isUniqueConflict(error) && await findInitialSetup()) return null
+    throw error
+  }
+}
+
+let pendingInitialSetup = Promise.resolve()
+
+async function createInitialAdmin(data: Prisma.UserCreateInput): Promise<SafeUser | null> {
+  if (!(await isSetupAvailable())) return null
+
+  // SQLite の書き込み待ちで Prisma のワーカーが埋まらないよう、プロセス内の初期化を直列化する。
+  const attempt = pendingInitialSetup.then(() => persistInitialAdmin(data))
+  pendingInitialSetup = attempt.then(() => undefined, () => undefined)
+  return attempt
+}
+
+export async function createInitialLocalAdmin(credentials: LocalCredentials): Promise<SafeUser | null> {
+  return createInitialAdmin(await localUserData(credentials))
 }
 
 export async function updateUser(id: string, { displayName, email, enabled, password, role }: {
@@ -149,31 +211,38 @@ export async function findOrCreateOidcUser(params: {
   name: string
   email: string | null
 }): Promise<SafeUser> {
-  const existing = await prisma.user.findUnique({ where: { oidc_sub: params.sub }, select: safeSelect })
+  const where = { oidc_sub: params.sub }
+  const profile = { display_name: params.name, email: params.email }
+  const existing = await prisma.user.findUnique({ where, select: safeSelect })
   if (existing) {
-    if (existing.display_name !== params.name || existing.email !== params.email) {
+    if (existing.display_name !== profile.display_name || existing.email !== profile.email) {
       return prisma.user.update({
-        where: { oidc_sub: params.sub },
-        data: { display_name: params.name, email: params.email },
+        where,
+        data: profile,
         select: safeSelect,
       })
     }
     return existing
   }
-  const isFirstUser = (await prisma.user.count()) === 0
-  return prisma.user.create({
-    data: {
-      id:           crypto.randomUUID(),
-      username:     `oidc:${params.sub}`,
-      display_name: params.name,
-      email:        params.email,
-      oidc_sub:     params.sub,
-      role:         isFirstUser ? 'admin' : 'user',
-      enabled:      true,
-      created_at:   new Date(),
-    },
-    select: safeSelect,
-  })
+  const data = {
+    ...profile,
+    ...where,
+    id: crypto.randomUUID(),
+    username: `oidc:${params.sub}`,
+    created_at: new Date(),
+  }
+  const admin = await createInitialAdmin(data)
+  if (admin) return admin
+
+  try {
+    return await prisma.user.create({ data, select: safeSelect })
+  } catch (error) {
+    if (!isUniqueConflict(error)) throw error
+    // 同じ OIDC ユーザーを並行ログインで作成済みなら、そのアカウントを使う。
+    const concurrent = await prisma.user.findUnique({ where, select: safeSelect })
+    if (!concurrent) throw error
+    return prisma.user.update({ where, data: profile, select: safeSelect })
+  }
 }
 
 export async function verifyTotpToken(userId: string, token: string): Promise<boolean> {

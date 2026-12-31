@@ -7,6 +7,12 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model InitialSetup {
+  id Int @id
+
+  @@map("initial_setup")
+}
+
 model User {
   id           String   @id @default(uuid())
   username     String   @unique

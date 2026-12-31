@@ -5,7 +5,6 @@ import type { Context, Next } from 'hono'
 import { Prisma } from '@prisma/client'
 import logger from '../logger'
 import * as users from '../users'
-import { prisma } from '../prisma'
 import oidc from '../oidc'
 import { UserError } from '../errors'
 import type { AppEnv } from '../session'
@@ -24,12 +23,8 @@ function sendSpa(c: Context<AdminEnv>): Response {
   }
 }
 
-async function noUsersExist(): Promise<boolean> {
-  return (await prisma.user.count()) === 0
-}
-
 async function requireSetup(c: Context<AdminEnv>, next: Next): Promise<void | Response> {
-  if (process.env.NODE_ENV !== 'production' || await noUsersExist()) return next()
+  if (await users.isSetupAvailable()) return next()
   return c.redirect('/')
 }
 
@@ -54,7 +49,8 @@ router.post('/setup', requireSetup, async (c) => {
   const password    = body['password']    as string | undefined
   if (!username || !password) return c.redirect('/setup?error=missing')
   try {
-    const user = await users.createUser({ username, displayName, password, role: 'admin' })
+    const user = await users.createInitialLocalAdmin({ username, displayName, password })
+    if (!user) return c.redirect('/')
     await c.var.session.update({
       user: { sub: `local:${user.id}`, picture: null },
     })
