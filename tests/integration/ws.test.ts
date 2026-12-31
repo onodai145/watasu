@@ -1,16 +1,18 @@
 import { WebSocket } from 'ws'
 import type { AddressInfo } from 'net'
 import { vi } from 'vitest'
+import request from 'supertest'
 import { setup, teardown, reset } from '../helpers/db'
 import { app, SESSION_SECRET } from '../../server/app'
 import { setupWS } from '../../server/ws'
+import { createUser } from '../../server/users'
 
 let port: number
 
 // --- helpers ---
 
-function connect(): WebSocket {
-  return new WebSocket(`ws://127.0.0.1:${port}`)
+function connect(cookie?: string): WebSocket {
+  return new WebSocket(`ws://127.0.0.1:${port}`, cookie ? { headers: { Cookie: cookie } } : undefined)
 }
 
 function recv(ws: WebSocket): Promise<Record<string, unknown>> {
@@ -191,6 +193,85 @@ describe('切断', () => {
 
     ws1.close()
     await Promise.all([closeWait(ws1), closeWait(ws2)])
+  })
+})
+
+describe('アカウント変更後の接続', () => {
+  async function loginCookie(username: string): Promise<string> {
+    const res = await request(app).post('/auth/local/login').type('form')
+      .send({ username, password: 'pass1234' }).expect(302).expect('Location', '/')
+    const cookies = ([] as string[]).concat(res.headers['set-cookie'])
+    return cookies[0].split(';')[0]
+  }
+
+  it('管理者を降格した後も既存の送信接続はシグナリングできる', async () => {
+    await createUser({ username: 'admin', password: 'pass1234', role: 'admin' })
+    const target = await createUser({ username: 'sender', password: 'pass1234', role: 'admin' })
+    const adminCookie = await loginCookie('admin')
+    const receiver = connect()
+    const sender = connect(await loginCookie('sender'))
+    try {
+      await Promise.all([opened(receiver), opened(sender)])
+      receiver.send(JSON.stringify({ type: 'join', room: 'DEMOTION', role: 'receiver' }))
+      expect(await recv(receiver)).toMatchObject({ type: 'joined' })
+
+      const peerJoined = recv(receiver)
+      sender.send(JSON.stringify({ type: 'join', room: 'DEMOTION', role: 'sender' }))
+      expect(await recv(sender)).toMatchObject({ type: 'joined', role: 'sender' })
+      expect(await peerJoined).toMatchObject({ type: 'peer_joined' })
+
+      await request(app).patch(`/admin/api/users/${target.id}`).set('Cookie', adminCookie)
+        .send({ role: 'user' }).expect(200)
+
+      const relayed = recv(receiver)
+      sender.send(JSON.stringify({ type: 'offer', sdp: { type: 'offer', sdp: 'v=0\r\n' } }))
+      expect(await relayed).toMatchObject({ type: 'offer' })
+    } finally {
+      receiver.close()
+      sender.close()
+      await Promise.all([closeWait(receiver), closeWait(sender)])
+    }
+  })
+
+  it.each(['無効化', '削除'])('%sの直後に既存の送信接続を閉じ、同じセッションでの再参加を拒否する', async (action) => {
+    await createUser({ username: 'admin', password: 'pass1234', role: 'admin' })
+    const target = await createUser({ username: 'sender', password: 'pass1234' })
+    const adminCookie = await loginCookie('admin')
+    const senderCookie = await loginCookie('sender')
+    const receiver = connect()
+    const sender = connect(senderCookie)
+    let reconnect: WebSocket | undefined
+    try {
+      await Promise.all([opened(receiver), opened(sender)])
+      receiver.send(JSON.stringify({ type: 'join', room: 'REVOCATION', role: 'receiver' }))
+      expect(await recv(receiver)).toMatchObject({ type: 'joined' })
+
+      const peerJoined = recv(receiver)
+      sender.send(JSON.stringify({ type: 'join', room: 'REVOCATION', role: 'sender' }))
+      expect(await recv(sender)).toMatchObject({ type: 'joined', role: 'sender' })
+      expect(await peerJoined).toMatchObject({ type: 'peer_joined' })
+
+      const received: unknown[] = []
+      receiver.on('message', (data) => received.push(JSON.parse(data.toString())))
+      const path = `/admin/api/users/${target.id}`
+      if (action === '無効化') {
+        await request(app).patch(path).set('Cookie', adminCookie).send({ enabled: false }).expect(200)
+      } else {
+        await request(app).delete(path).set('Cookie', adminCookie).expect(200)
+      }
+
+      await vi.waitFor(() => expect(sender.readyState).toBe(WebSocket.CLOSED))
+      await vi.waitFor(() => expect(received).toEqual([{ type: 'peer_left' }]))
+
+      reconnect = connect(senderCookie)
+      await opened(reconnect)
+      reconnect.send(JSON.stringify({ type: 'join', room: 'REVOCATION', role: 'sender' }))
+      expect(await recv(reconnect)).toMatchObject({ type: 'error', code: 'auth_required' })
+    } finally {
+      const sockets = reconnect ? [receiver, sender, reconnect] : [receiver, sender]
+      for (const socket of sockets) socket.close()
+      await Promise.all(sockets.map(closeWait))
+    }
   })
 })
 

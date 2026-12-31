@@ -9,11 +9,14 @@ import { prisma } from '../prisma'
 import oidc from '../oidc'
 import { UserError } from '../errors'
 import type { AppEnv } from '../session'
+import { getRequestUser, type ActiveSessionUser } from '../access'
+
+type AdminEnv = AppEnv & { Variables: { admin: ActiveSessionUser } }
 
 const SPA_PAGE = path.join(__dirname, '../../public/spa/index.html')
 const BASE_URL = process.env.BASE_URL ?? 'http://localhost:3000'
 
-function sendSpa(c: Context<AppEnv>): Response {
+function sendSpa(c: Context<AdminEnv>): Response {
   try {
     return c.html(readFileSync(SPA_PAGE, 'utf8'))
   } catch {
@@ -25,19 +28,22 @@ async function noUsersExist(): Promise<boolean> {
   return (await prisma.user.count()) === 0
 }
 
-async function requireSetup(c: Context<AppEnv>, next: Next): Promise<void | Response> {
+async function requireSetup(c: Context<AdminEnv>, next: Next): Promise<void | Response> {
   if (process.env.NODE_ENV !== 'production' || await noUsersExist()) return next()
   return c.redirect('/')
 }
 
-async function requireAdmin(c: Context<AppEnv>, next: Next): Promise<void | Response> {
-  const data = await c.var.session.get()
-  if (data?.user?.role === 'admin') return next()
+async function requireAdmin(c: Context<AdminEnv>, next: Next): Promise<void | Response> {
+  const user = await getRequestUser(c)
+  if (user?.profile.role === 'admin') {
+    c.set('admin', user)
+    return next()
+  }
   if (c.req.path.startsWith('/admin/api/')) return c.json({ error: 'Forbidden' }, 403)
-  return c.redirect(data?.user ? '/' : '/login')
+  return c.redirect(user ? '/' : '/login')
 }
 
-const router = new Hono<AppEnv>()
+const router = new Hono<AdminEnv>()
 
 router.get('/setup', requireSetup, (c) => sendSpa(c))
 
@@ -50,7 +56,7 @@ router.post('/setup', requireSetup, async (c) => {
   try {
     const user = await users.createUser({ username, displayName, password, role: 'admin' })
     await c.var.session.update({
-      user: { sub: `local:${user.id}`, name: user.display_name, email: user.email, picture: null, role: user.role },
+      user: { sub: `local:${user.id}`, picture: null },
     })
     logger.info({ username: user.username }, 'setup: first admin created')
     return c.redirect('/admin/users')
@@ -63,10 +69,7 @@ router.post('/setup', requireSetup, async (c) => {
 router.get('/admin/users',  requireAdmin, (c) => sendSpa(c))
 router.get('/admin/server', requireAdmin, (c) => sendSpa(c))
 
-router.get('/admin/api/me', requireAdmin, async (c) => {
-  const data = await c.var.session.get()
-  return c.json({ sub: data?.user?.sub ?? null })
-})
+router.get('/admin/api/me', requireAdmin, (c) => c.json({ sub: c.var.admin.profile.sub }))
 
 function getDbInfo() {
   const url = process.env.DATABASE_URL ?? ''
@@ -97,9 +100,8 @@ router.post('/admin/api/users', requireAdmin, async (c) => {
   if (!username || !password)
     return c.json({ error: 'username と password は必須です' }, 400)
   try {
-    const data = await c.var.session.get()
     const user = await users.createUser({ username, displayName, email, password, role })
-    logger.info({ username: user.username, role: user.role, by: data?.user?.name }, 'admin: user created')
+    logger.info({ username: user.username, role: user.role, by: c.var.admin.profile.name }, 'admin: user created')
     return c.json(user, 201)
   } catch (err) {
     const isDuplicate = (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')
@@ -114,14 +116,14 @@ router.post('/admin/api/users', requireAdmin, async (c) => {
 router.patch('/admin/api/users/:id', requireAdmin, async (c) => {
   const id   = String(c.req.param('id'))
   const body = await c.req.json<Record<string, unknown>>()
-  const data = await c.var.session.get()
-  if (body['role'] !== undefined && data?.user?.sub === `local:${id}`) {
+  const admin = c.var.admin
+  if (body['role'] !== undefined && admin.id === id) {
     return c.json({ error: '自分自身のロールは変更できません' }, 400)
   }
   try {
     const user = await users.updateUser(id, body as Parameters<typeof users.updateUser>[1])
     if (!user) return c.json({ error: 'Not found' }, 404)
-    logger.info({ userId: id, changes: Object.keys(body), by: data?.user?.name }, 'admin: user updated')
+    logger.info({ userId: id, changes: Object.keys(body), by: admin.profile.name }, 'admin: user updated')
     return c.json(user)
   } catch (err) {
     if (err instanceof UserError) return c.json({ error: err.message }, 400)
@@ -132,12 +134,12 @@ router.patch('/admin/api/users/:id', requireAdmin, async (c) => {
 
 router.delete('/admin/api/users/:id', requireAdmin, async (c) => {
   const id   = String(c.req.param('id'))
-  const data = await c.var.session.get()
-  if (data?.user?.sub === `local:${id}`)
+  const admin = c.var.admin
+  if (admin.id === id)
     return c.json({ error: '自分自身は削除できません' }, 400)
   const deleted = await users.deleteUser(id)
   if (!deleted) return c.json({ error: 'Not found' }, 404)
-  logger.info({ userId: id, by: data?.user?.name }, 'admin: user deleted')
+  logger.info({ userId: id, by: admin.profile.name }, 'admin: user deleted')
   return c.json({ ok: true })
 })
 

@@ -2,6 +2,9 @@ import request from "supertest"
 import { setup, teardown, reset, prisma } from "../helpers/db"
 import { app } from "../../server/app"
 import * as users from "../../server/users"
+import oidc from "../../server/oidc"
+import { Issuer, TokenSet } from 'openid-client'
+import { vi } from 'vitest'
 
 beforeAll(setup);
 afterAll(teardown);
@@ -150,5 +153,46 @@ describe('admin ユーザー API', () => {
     await bobAgent.post('/auth/local/login').type('form').send({ username: 'bob', password: 'pass1234' });
     const res = await bobAgent.get('/admin/api/users');
     expect(res.status).toBe(403);
+  });
+
+  it('降格後は既存セッションから管理 API と管理画面にアクセスできない', async () => {
+    const target = await users.createUser({ username: 'other-admin', password: 'pass1234', role: 'admin' });
+    const targetAgent = request.agent(app);
+    await targetAgent.post('/auth/local/login').type('form').send({ username: target.username, password: 'pass1234' });
+    await targetAgent.get('/admin/api/me').expect(200);
+
+    await agent.patch(`/admin/api/users/${target.id}`).send({ role: 'user' }).expect(200);
+
+    await targetAgent.get('/admin/api/users').expect(403);
+    await targetAgent.get('/admin/users').expect(302).expect('Location', '/');
+    const me = await targetAgent.get('/api/me').expect(200);
+    expect(me.body).toMatchObject({ authenticated: true, user: { role: 'user' } });
+  });
+
+  it('OIDC 管理者の既存セッションにも降格が反映される', async () => {
+    const issuer = new Issuer({ issuer: 'https://idp.example', authorization_endpoint: 'https://idp.example/authorize' });
+    const client = new issuer.Client({ client_id: 'watasu' });
+    const tokens = new TokenSet();
+    vi.spyOn(tokens, 'claims').mockReturnValue({
+      sub: 'oidc-admin', iss: 'https://idp.example', aud: 'watasu', iat: 0, exp: 1,
+    });
+    vi.spyOn(client, 'callback').mockResolvedValue(tokens);
+    const provider = vi.spyOn(oidc, 'client', 'get').mockReturnValue(client);
+    try {
+      const target = await users.findOrCreateOidcUser({ sub: 'oidc-admin', name: 'OIDC Admin', email: null });
+      await agent.patch(`/admin/api/users/${target.id}`).send({ role: 'admin' }).expect(200);
+      const targetAgent = request.agent(app);
+      await targetAgent.get('/auth/login').expect(302);
+      await targetAgent.get('/auth/callback?code=test-code').expect(302).expect('Location', '/');
+      await targetAgent.get('/admin/api/me').expect(200).expect({ sub: `oidc:${target.id}` });
+
+      await agent.patch(`/admin/api/users/${target.id}`).send({ role: 'user' }).expect(200);
+
+      await targetAgent.get('/admin/api/me').expect(403);
+      const me = await targetAgent.get('/api/me').expect(200);
+      expect(me.body).toMatchObject({ authenticated: true, user: { role: 'user' } });
+    } finally {
+      provider.mockRestore();
+    }
   });
 });

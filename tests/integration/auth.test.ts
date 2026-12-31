@@ -68,6 +68,31 @@ describe('GET /auth/logout', () => {
   });
 });
 
+describe('アカウント変更後のセッション', () => {
+  it.each(['無効化', '削除'])('%sの直後に既存セッションの認証が拒否される', async (action) => {
+    await users.createUser({ username: 'admin', password: 'pass1234', role: 'admin' });
+    const target = await users.createUser({ username: 'alice', password: 'pass1234', role: 'admin' });
+    const admin = request.agent(app);
+    const alice = request.agent(app);
+    await admin.post('/auth/local/login').type('form').send({ username: 'admin', password: 'pass1234' }).expect(302);
+    await alice.post('/auth/local/login').type('form').send({ username: 'alice', password: 'pass1234' }).expect(302);
+    await alice.get('/settings').expect(200);
+
+    const path = `/admin/api/users/${target.id}`;
+    if (action === '無効化') await admin.patch(path).send({ enabled: false }).expect(200);
+    else await admin.delete(path).expect(200);
+
+    const me = await alice.get('/api/me').expect(200);
+    expect(me.body.authenticated).toBe(false);
+    await alice.get('/settings').expect(302).expect('Location', '/login');
+    await alice.get('/admin/api/me').expect(403);
+    await alice.patch('/api/me').send({ displayName: 'Alice New' }).expect(401);
+    await alice.post('/api/me/totp/setup').expect(401);
+    await alice.post('/api/me/totp/enable').send({ token: '' }).expect(401);
+    await alice.post('/api/me/totp/disable').send({ token: '' }).expect(401);
+  });
+});
+
 // ── TOTP ログインフロー ──────────────────────────────────────────────────────
 describe('TOTP ログインフロー', () => {
   it('TOTP 有効ユーザーは /login/totp にリダイレクト', async () => {
