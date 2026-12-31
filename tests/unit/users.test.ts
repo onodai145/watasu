@@ -191,6 +191,34 @@ describe('findOrCreateOidcUser', () => {
     expect(user.role).toBe('user');
   });
 
+  it('異なる OIDC ユーザーを同時に作成しても admin は1人だけになる', async () => {
+    const results = await Promise.all([
+      users.findOrCreateOidcUser(params),
+      users.findOrCreateOidcUser({ ...params, sub: 'oidc-sub-456' }),
+    ]);
+
+    expect(results.map(user => user.role).sort()).toEqual(['admin', 'user']);
+  });
+
+  it('同じ OIDC ユーザーの同時ログインは同じアカウントを返す', async () => {
+    const [first, second] = await Promise.all([
+      users.findOrCreateOidcUser(params),
+      users.findOrCreateOidcUser(params),
+    ]);
+
+    expect(second.id).toBe(first.id);
+    expect(first.role).toBe('admin');
+    expect(await prisma.user.count()).toBe(1);
+  });
+
+  it('ローカルで初期化済みなら OIDC ユーザーは user になる', async () => {
+    await users.createInitialLocalAdmin({ username: 'admin', password: 'pass1234' });
+    expect((await users.findOrCreateOidcUser(params)).role).toBe('user');
+
+    await prisma.user.deleteMany();
+    expect((await users.findOrCreateOidcUser(params)).role).toBe('user');
+  });
+
   it('2回目のログインは既存ユーザーを返す', async () => {
     const first  = await users.findOrCreateOidcUser(params);
     const second = await users.findOrCreateOidcUser(params);
@@ -207,5 +235,15 @@ describe('findOrCreateOidcUser', () => {
     await users.findOrCreateOidcUser(params);
     const updated = await users.findOrCreateOidcUser({ ...params, email: 'new@example.com' });
     expect(updated.email).toBe('new@example.com');
+  });
+});
+
+describe('recordExistingSetup', () => {
+  it('既存ユーザーがいる DB の初期化済み状態を保持する', async () => {
+    await users.createUser({ username: 'existing', password: 'pass1234', role: 'admin' });
+    await Promise.all([users.recordExistingSetup(), users.recordExistingSetup()]);
+    await prisma.user.deleteMany();
+
+    expect(await users.isSetupAvailable()).toBe(false);
   });
 });

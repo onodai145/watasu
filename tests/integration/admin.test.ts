@@ -18,13 +18,17 @@ describe('GET /setup', () => {
     expect(res.text).toContain('<div id="app">');
   });
 
-  it('ユーザーが存在するとき / にリダイレクト（本番動作）', async () => {
-    await users.createUser({ username: 'admin', password: 'pass1234', role: 'admin' });
-    process.env.NODE_ENV = 'production';
-    const res = await request(app).get('/setup');
-    process.env.NODE_ENV = 'test';
-    expect(res.status).toBe(302);
-    expect(res.headers.location).toBe('/');
+  it.each(['test', 'development', 'production'])('ユーザーが存在すると GET と POST を拒否する（%s）', async (env) => {
+    await users.createUser({ username: 'existing', password: 'pass1234' });
+    vi.stubEnv('NODE_ENV', env);
+    try {
+      await request(app).get('/setup').expect(302).expect('Location', '/');
+      await request(app).post('/setup').type('form')
+        .send({ username: 'admin', password: 'pass1234' })
+        .expect(302).expect('Location', '/');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -45,14 +49,41 @@ describe('POST /setup', () => {
     expect(res.headers.location).toBe('/setup?error=missing');
   });
 
-  it('ユーザーが存在するとき POST も弾かれる（本番動作）', async () => {
-    await users.createUser({ username: 'existing', password: 'pass1234', role: 'admin' });
-    process.env.NODE_ENV = 'production';
-    const res = await request(app).post('/setup').type('form')
-      .send({ username: 'admin', password: 'pass1234' });
-    process.env.NODE_ENV = 'test';
-    expect(res.status).toBe(302);
-    expect(res.headers.location).toBe('/');
+  it('OIDC プロビジョニングと同時に実行されても初回管理者は1人だけ作成される', async () => {
+    const [response, oidcUser] = await Promise.all([
+      request(app).post('/setup').type('form').send({ username: 'local-admin', password: 'pass1234' }),
+      users.findOrCreateOidcUser({ sub: 'first-oidc', name: 'OIDC User', email: null }),
+    ]);
+
+    expect(response.status).toBe(302);
+    const localUser = await prisma.user.findUnique({ where: { username: 'local-admin' } });
+    if (oidcUser.role === 'admin') {
+      expect(response.headers.location).toBe('/');
+      expect(localUser).toBeNull();
+    } else {
+      expect(oidcUser.role).toBe('user');
+      expect(response.headers.location).toBe('/admin/users');
+      expect(localUser?.role).toBe('admin');
+    }
+    expect(await prisma.user.count({ where: { role: 'admin' } })).toBe(1);
+  });
+
+  it('初回セットアップ後にユーザーが0人になっても再度開かない', async () => {
+    await request(app).post('/setup').type('form')
+      .send({ username: 'admin', password: 'pass1234' })
+      .expect(302).expect('Location', '/admin/users');
+    await prisma.user.deleteMany();
+
+    await request(app).get('/setup').expect(302).expect('Location', '/');
+  });
+
+  it('OIDC で初期化した後はローカルセットアップを拒否する', async () => {
+    const oidcUser = await users.findOrCreateOidcUser({ sub: 'first-oidc', name: 'OIDC Admin', email: null });
+    expect(oidcUser.role).toBe('admin');
+
+    await request(app).post('/setup').type('form')
+      .send({ username: 'local-admin', password: 'pass1234' })
+      .expect(302).expect('Location', '/');
   });
 });
 

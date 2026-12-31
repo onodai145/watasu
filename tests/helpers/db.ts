@@ -16,5 +16,5 @@ export async function teardown(): Promise<void> {
 }
 
 export async function reset(): Promise<void> {
-  await prisma.user.deleteMany()
+  await prisma.$transaction([prisma.user.deleteMany(), prisma.initialSetup.deleteMany()])
 }
