@@ -1,12 +1,11 @@
 import { Hono } from 'hono'
-import type { Context } from 'hono'
 import { secureHeaders } from 'hono/secure-headers'
 import { logger as honoLogger } from 'hono/logger'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { createAdaptorServer } from '@hono/node-server'
-import { getConnInfo } from '@hono/node-server/conninfo'
 import { useSession, useSessionStorage } from '@hono/session'
 import { rateLimiter } from 'hono-rate-limiter'
+import { getClientIp } from './client-ip'
 import logger from './logger'
 import { sessionStorage, type AppEnv, type OurSessionData } from './session'
 import authRouter from './routes/auth'
@@ -37,16 +36,11 @@ hono.use('*', async (c, next) => {
   return logMiddleware(c, next)
 })
 
-function getClientIp(c: Context): string {
-  try { return getConnInfo(c).remote.address ?? '' }
-  catch { return c.req.header('x-forwarded-for')?.split(',')[0].trim() ?? '' }
-}
-
 const authLimiter = rateLimiter({
   windowMs:        15 * 60 * 1000,
   limit:           20,
   standardHeaders: 'draft-6',
-  keyGenerator:    (c) => getClientIp(c),
+  keyGenerator:    getClientIp,
   skip:            () => process.env.NODE_ENV === 'test',
 })
 hono.use('/auth/local/login', authLimiter)
