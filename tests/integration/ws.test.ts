@@ -1,4 +1,5 @@
 import { WebSocket } from 'ws'
+import { once } from 'node:events'
 import type { AddressInfo } from 'net'
 import { vi } from 'vitest'
 import request from 'supertest'
@@ -15,11 +16,9 @@ function connect(cookie?: string): WebSocket {
   return new WebSocket(`ws://127.0.0.1:${port}`, cookie ? { headers: { Cookie: cookie } } : undefined)
 }
 
-function recv(ws: WebSocket): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    ws.once('message', (d) => resolve(JSON.parse(d.toString())))
-    ws.once('error', reject)
-  })
+async function recv(ws: WebSocket): Promise<Record<string, unknown>> {
+  const [data] = await once(ws, 'message', { signal: AbortSignal.timeout(3000) })
+  return JSON.parse(data.toString())
 }
 
 function opened(ws: WebSocket): Promise<void> {
@@ -114,6 +113,88 @@ describe('join', () => {
     ws1.close(); ws2.close(); ws3.close()
     await Promise.all([closeWait(ws1), closeWait(ws2), closeWait(ws3)])
   })
+
+  it('参加済みの接続からの再参加を拒否し、切断時に元のルームから退出する', async () => {
+    const ws = connect()
+    const peer = connect()
+    try {
+      await Promise.all([opened(ws), opened(peer)])
+      ws.send(JSON.stringify({ type: 'join', room: 'ROOM09', role: 'receiver' }))
+      expect(await recv(ws)).toMatchObject({ type: 'joined', peers: 1 })
+
+      for (const room of ['ROOM09', 'ROOM10']) {
+        ws.send(JSON.stringify({ type: 'join', room, role: 'receiver' }))
+        expect(await recv(ws)).toMatchObject({ type: 'error', code: 'already_joined' })
+      }
+
+      const peerJoined = recv(ws)
+      peer.send(JSON.stringify({ type: 'join', room: 'ROOM09', role: 'receiver' }))
+      expect(await recv(peer)).toMatchObject({ type: 'joined', peers: 2 })
+      expect(await peerJoined).toMatchObject({ type: 'peer_joined' })
+
+      const peerLeft = recv(peer)
+      ws.close()
+      expect(await peerLeft).toMatchObject({ type: 'peer_left' })
+    } finally {
+      ws.close()
+      peer.close()
+      await Promise.all([closeWait(ws), closeWait(peer)])
+    }
+  })
+})
+
+describe('入力エラー', () => {
+  it('不正な形式の入力を拒否し、同じ接続から正常な入力を受け付ける', async () => {
+    const ws = connect()
+    const join = { type: 'join', room: 'VALID01', role: 'receiver' }
+    try {
+      await opened(ws)
+      const invalidMessages = [
+        '{', 'null', '[]', '{}',
+        JSON.stringify({ ...join, type: 'unknown' }),
+        JSON.stringify({ ...join, role: 'viewer' }),
+        JSON.stringify({ type: 'join', room: join.room }),
+        JSON.stringify({ ...join, room: 42 }),
+        JSON.stringify({ ...join, room: '' }),
+        JSON.stringify({ ...join, room: 'ROOM 01' }),
+        JSON.stringify({ ...join, room: 'A'.repeat(65) }),
+        Buffer.from(JSON.stringify(join)),
+      ]
+      for (const message of invalidMessages) {
+        ws.send(message)
+        expect(await recv(ws)).toMatchObject({ type: 'error', code: 'invalid_message' })
+      }
+
+      ws.send(JSON.stringify({ type: 'ice', candidate: null }))
+      expect(await recv(ws)).toMatchObject({ type: 'error', code: 'not_joined' })
+
+      ws.send(JSON.stringify(join))
+      expect(await recv(ws)).toMatchObject({ type: 'joined', peers: 1 })
+    } finally {
+      ws.close()
+      await closeWait(ws)
+    }
+  })
+
+  it('64 KiB まで受信し、断片化したメッセージが上限を超えると 1009 で閉じる', async () => {
+    const ws = connect()
+    try {
+      await opened(ws)
+      const join = JSON.stringify({ type: 'join', room: 'LIMIT1', role: 'receiver' })
+      const payload = join.padEnd(64 * 1024)
+      ws.send(payload)
+      expect(await recv(ws)).toMatchObject({ type: 'joined', peers: 1 })
+
+      const closed = once(ws, 'close', { signal: AbortSignal.timeout(3000) })
+      ws.send(payload, { fin: false })
+      ws.send(' ', { fin: true })
+      const [code] = await closed
+      expect(code).toBe(1009)
+    } finally {
+      ws.terminate()
+      await closeWait(ws)
+    }
+  })
 })
 
 describe('シグナリング', () => {
@@ -160,15 +241,49 @@ describe('シグナリング', () => {
 
   it('iceメッセージが相手ピアに転送される', async () => {
     const [ws1, ws2] = await setupRoom('ROOM07')
+    try {
+      const candidate = {
+        candidate: 'candidate:1 1 UDP 2122252543 192.168.1.1 54321 typ host',
+        sdpMid: '0',
+        sdpMLineIndex: 0,
+        usernameFragment: null,
+      }
+      ws2.send(JSON.stringify({ type: 'ice', candidate: { ...candidate, extra: 'example' }, extra: 'example' }))
+      expect(await recv(ws1)).toEqual({ type: 'ice', candidate })
+    } finally {
+      ws1.close()
+      ws2.close()
+      await Promise.all([closeWait(ws1), closeWait(ws2)])
+    }
+  })
 
-    const relayPromise = recv(ws1)
-    ws2.send(JSON.stringify({ type: 'ice', candidate: { candidate: 'candidate:1 1 UDP 2122252543 192.168.1.1 54321 typ host' } }))
-    const relayed = await relayPromise
+  it('必須項目が不正なシグナリングを転送せず、ICE の終了通知を転送する', async () => {
+    const [ws1, ws2] = await setupRoom('SIGNAL1')
+    try {
+      const received: unknown[] = []
+      ws1.on('message', (data) => received.push(JSON.parse(data.toString())))
+      const invalidMessages = [
+        { type: 'offer' },
+        { type: 'offer', sdp: { type: 'answer', sdp: 'v=0\r\n' } },
+        { type: 'answer', sdp: { type: 'answer', sdp: 42 } },
+        { type: 'ice' },
+        { type: 'ice', candidate: { candidate: 42 } },
+        { type: 'ice', candidate: { candidate: '', sdpMid: 0 } },
+        { type: 'ice', candidate: { candidate: '', sdpMLineIndex: -1 } },
+        { type: 'ice', candidate: { candidate: '', usernameFragment: true } },
+      ]
+      for (const message of invalidMessages) {
+        ws2.send(JSON.stringify(message))
+        expect(await recv(ws2)).toMatchObject({ type: 'error', code: 'invalid_message' })
+      }
 
-    expect(relayed).toMatchObject({ type: 'ice', candidate: { candidate: expect.stringContaining('candidate:') } })
-
-    ws1.close(); ws2.close()
-    await Promise.all([closeWait(ws1), closeWait(ws2)])
+      ws2.send(JSON.stringify({ type: 'ice', candidate: null }))
+      await vi.waitFor(() => expect(received).toEqual([{ type: 'ice', candidate: null }]))
+    } finally {
+      ws1.close()
+      ws2.close()
+      await Promise.all([closeWait(ws1), closeWait(ws2)])
+    }
   })
 })
 
