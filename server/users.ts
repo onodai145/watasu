@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs'
 import crypto from 'crypto'
+import { EventEmitter } from 'node:events'
 import { authenticator } from 'otplib'
 import { prisma } from './prisma'
 import { UserError } from './errors'
@@ -12,6 +13,13 @@ const BCRYPT_ROUNDS = 12
 authenticator.options = { window: 1 }
 
 export const VALID_ROLES = ['user', 'admin'] as const
+
+const accountEvents = new EventEmitter<{ revoked: [userId: string] }>()
+
+export function onUserAccessRevoked(listener: (userId: string) => void): () => void {
+  accountEvents.on('revoked', listener)
+  return () => { accountEvents.off('revoked', listener) }
+}
 
 const safeSelect = {
   id: true, username: true, display_name: true, email: true,
@@ -28,6 +36,13 @@ export async function listUsers(): Promise<SafeUser[]> {
 
 export async function findById(id: string): Promise<User | null> {
   return prisma.user.findUnique({ where: { id } })
+}
+
+export async function findActiveUser(id: string): Promise<SafeUser | null> {
+  return prisma.user.findUnique({
+    where: { id, enabled: true, role: { in: [...VALID_ROLES] } },
+    select: safeSelect,
+  })
 }
 
 export async function createUser({ username, displayName, email, password, role = 'user' }: {
@@ -68,11 +83,15 @@ export async function updateUser(id: string, { displayName, email, enabled, pass
   if (enabled     !== undefined) data['enabled']      = enabled
   if (password)                  data['password_hash'] = await bcrypt.hash(password, BCRYPT_ROUNDS)
   if (role        !== undefined) data['role']         = role
-  return prisma.user.update({ where: { id }, data, select: safeSelect }).catch(() => null)
+  const user = await prisma.user.update({ where: { id }, data, select: safeSelect }).catch(() => null)
+  if (enabled === false && user) accountEvents.emit('revoked', id)
+  return user
 }
 
 export async function deleteUser(id: string): Promise<boolean> {
-  return prisma.user.delete({ where: { id } }).then(() => true).catch(() => false)
+  const deleted = await prisma.user.delete({ where: { id } }).then(() => true).catch(() => false)
+  if (deleted) accountEvents.emit('revoked', id)
+  return deleted
 }
 
 export async function changePassword(id: string, currentPassword: string, newPassword: string): Promise<void> {

@@ -6,6 +6,7 @@ import * as users from '../users'
 import oidc from '../oidc'
 import { UserError } from '../errors'
 import type { AppEnv, OurSessionData } from '../session'
+import { getRequestUser } from '../access'
 
 const router = new Hono<AppEnv>()
 
@@ -35,39 +36,34 @@ router.get('/api/ice-servers', (c) => {
 })
 
 router.get('/api/me', async (c) => {
-  const data = await c.var.session.get()
-  if (!data?.user) {
+  const user = await getRequestUser(c)
+  if (!user) {
     return c.json({ authenticated: false, oidcAvailable: !!oidc.client, registrationEnabled: process.env.ALLOW_REGISTRATION === 'true' })
   }
-  const user = { ...data.user } as Record<string, unknown>
-  if ((user['sub'] as string)?.startsWith('local:')) {
-    const row = await users.findById((user['sub'] as string).slice('local:'.length))
-    user['totpEnabled'] = !!row?.totp_enabled
-  }
-  return c.json({ authenticated: true, user })
+  const profile = user.isLocal ? { ...user.profile, totpEnabled: user.totpEnabled } : user.profile
+  return c.json({ authenticated: true, user: profile })
 })
 
 router.patch('/api/me', async (c) => {
-  const data = await c.var.session.get()
-  if (!data?.user) return c.json({ error: 'Unauthorized' }, 401)
-  const { sub } = data.user
-  if (!sub?.startsWith('local:')) {
+  const user = await getRequestUser(c)
+  if (!user) return c.json({ error: 'Unauthorized' }, 401)
+  if (!user.isLocal) {
     return c.json({ error: 'OIDC ユーザーのプロフィールは変更できません' }, 400)
   }
-  const userId = sub.slice('local:'.length)
   const body   = await c.req.json<{ displayName?: string; currentPassword?: string; newPassword?: string }>()
   const { displayName, currentPassword, newPassword } = body
   try {
     if (newPassword !== undefined) {
       if (!currentPassword) return c.json({ error: '現在のパスワードを入力してください' }, 400)
       if (newPassword.length < 6) return c.json({ error: 'パスワードは6文字以上にしてください' }, 400)
-      await users.changePassword(userId, currentPassword, newPassword)
+      await users.changePassword(user.id, currentPassword, newPassword)
     }
     if (displayName !== undefined) {
-      const updated = await users.updateUser(userId, { displayName })
-      await c.var.session.update(prev => ({ ...prev, user: { ...prev?.user!, name: updated!.display_name } }))
+      const updated = await users.updateUser(user.id, { displayName })
+      if (!updated) throw new Error('Failed to update display name')
+      return c.json({ ok: true, name: updated.display_name })
     }
-    return c.json({ ok: true, name: c.var.session.data?.user?.name })
+    return c.json({ ok: true, name: user.profile.name })
   } catch (err) {
     if (err instanceof UserError) return c.json({ error: err.message }, 400)
     logger.error({ err }, 'patch /api/me failed')
@@ -76,10 +72,10 @@ router.patch('/api/me', async (c) => {
 })
 
 router.post('/api/me/totp/setup', async (c) => {
-  const data = await c.var.session.get()
-  if (!data?.user?.sub?.startsWith('local:')) return c.json({ error: 'Unauthorized' }, 401)
+  const user = await getRequestUser(c)
+  if (!user?.isLocal) return c.json({ error: 'Unauthorized' }, 401)
   const secret     = users.generateTotpSecret()
-  const account    = encodeURIComponent(data.user.email ?? data.user.name ?? 'user')
+  const account    = encodeURIComponent(user.profile.email ?? user.profile.name)
   const otpauthUrl = `otpauth://totp/Watasu:${account}?secret=${secret}&issuer=Watasu`
   const qrDataUri  = await QRCode.toDataURL(otpauthUrl, { width: 200, margin: 1 })
   await c.var.session.update(prev => ({ ...prev, pendingTotpSecret: secret }))
@@ -87,19 +83,18 @@ router.post('/api/me/totp/setup', async (c) => {
 })
 
 router.post('/api/me/totp/enable', async (c) => {
-  const data = await c.var.session.get()
-  if (!data?.user?.sub?.startsWith('local:')) return c.json({ error: 'Unauthorized' }, 401)
-  const secret = data.pendingTotpSecret as string | undefined
+  const user = await getRequestUser(c)
+  if (!user?.isLocal) return c.json({ error: 'Unauthorized' }, 401)
+  const secret = c.var.session.data?.pendingTotpSecret
   if (!secret) return c.json({ error: 'セットアップを先に実行してください' }, 400)
-  const userId = data.user.sub.slice('local:'.length)
   try {
     const body = await c.req.json<{ token?: string }>()
-    await users.enableTotp(userId, secret, body.token ?? '')
+    await users.enableTotp(user.id, secret, body.token ?? '')
     await c.var.session.update(prev => {
       const { pendingTotpSecret: _, ...rest } = prev ?? {}
       return rest as OurSessionData
     })
-    logger.info({ user: data.user!.name }, 'totp: enabled')
+    logger.info({ user: user.profile.name }, 'totp: enabled')
     return c.json({ ok: true })
   } catch (err) {
     if (err instanceof UserError) return c.json({ error: err.message }, 400)
@@ -109,13 +104,12 @@ router.post('/api/me/totp/enable', async (c) => {
 })
 
 router.post('/api/me/totp/disable', async (c) => {
-  const data = await c.var.session.get()
-  if (!data?.user?.sub?.startsWith('local:')) return c.json({ error: 'Unauthorized' }, 401)
-  const userId = data.user.sub.slice('local:'.length)
+  const user = await getRequestUser(c)
+  if (!user?.isLocal) return c.json({ error: 'Unauthorized' }, 401)
   try {
     const body = await c.req.json<{ token?: string }>()
-    await users.disableTotp(userId, body.token ?? '')
-    logger.info({ user: data.user!.name }, 'totp: disabled')
+    await users.disableTotp(user.id, body.token ?? '')
+    logger.info({ user: user.profile.name }, 'totp: disabled')
     return c.json({ ok: true })
   } catch (err) {
     if (err instanceof UserError) return c.json({ error: err.message }, 400)

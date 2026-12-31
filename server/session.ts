@@ -9,10 +9,7 @@ const HKDF_INFO = new TextEncoder().encode('session jwe cek')
 export interface OurSessionData extends Record<string, unknown> {
   user?: {
     sub: string
-    name: string
-    email: string | null
     picture: string | null
-    role?: string
   }
   pendingUserId?: string
   idToken?: string

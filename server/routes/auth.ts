@@ -7,6 +7,7 @@ import logger from '../logger'
 import * as users from '../users'
 import oidc from '../oidc'
 import type { AppEnv } from '../session'
+import { getRequestUser } from '../access'
 
 const SPA_PAGE = path.join(__dirname, '../../public/spa/index.html')
 const BASE_URL = process.env.BASE_URL ?? 'http://localhost:3000'
@@ -47,10 +48,7 @@ router.get('/auth/callback', async (c) => {
     await c.var.session.update({
       user: {
         sub:     `oidc:${dbUser.id}`,
-        name:    dbUser.display_name,
-        email:   dbUser.email,
         picture: (claims['picture'] ?? null) as string | null,
-        role:    dbUser.role,
       },
       idToken: tokenSet.id_token,
     })
@@ -64,7 +62,7 @@ router.get('/auth/callback', async (c) => {
 
 router.get('/auth/logout', async (c) => {
   const data = await c.var.session.get()
-  logger.info({ user: data?.user?.name }, 'auth: logout')
+  logger.info({ sub: data?.user?.sub }, 'auth: logout')
   c.var.session.delete()
   return c.redirect('/')
 })
@@ -77,8 +75,7 @@ router.get('/register', (c) => {
 })
 
 router.get('/settings', async (c) => {
-  const data = await c.var.session.get()
-  if (!data?.user) return c.redirect('/login')
+  if (!await getRequestUser(c)) return c.redirect('/login')
   return sendSpa(c)
 })
 
@@ -98,7 +95,7 @@ router.post('/auth/local/login', async (c) => {
     return c.redirect('/login/totp')
   }
   await c.var.session.update({
-    user: { sub: `local:${user.id}`, name: user.display_name, email: user.email, picture: null, role: user.role },
+    user: { sub: `local:${user.id}`, picture: null },
   })
   logger.info({ username: user.username }, 'auth: login')
   return c.redirect('/')
@@ -129,7 +126,7 @@ router.post('/auth/register', async (c) => {
   try {
     const user = await users.createUser({ username, email, password, role: 'user' })
     await c.var.session.update({
-      user: { sub: `local:${user.id}`, name: user.display_name, email: user.email, picture: null, role: user.role },
+      user: { sub: `local:${user.id}`, picture: null },
     })
     logger.info({ username: user.username }, 'auth: registered')
     return c.json({ ok: true })
@@ -161,7 +158,7 @@ router.post('/auth/totp/verify', async (c) => {
   const user = await users.findById(pendingId)
   if (!user || !user.enabled) return c.redirect('/login')
   await c.var.session.update({
-    user: { sub: `local:${user.id}`, name: user.display_name, email: user.email, picture: null, role: user.role },
+    user: { sub: `local:${user.id}`, picture: null },
   })
   logger.info({ username: user.username }, 'auth: totp verified')
   return c.redirect('/')
