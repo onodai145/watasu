@@ -12,8 +12,8 @@ importers:
         specifier: ^2.2.0
         version: 2.2.0(hono@4.13.26)
       '@hono/session':
-        specifier: ^0.2.0
-        version: 0.2.0(hono@4.13.26)
+        specifier: ^0.2.5
+        version: 0.2.5(hono@4.13.26)
       '@prisma/client':
         specifier: ^6.0.0
         version: 6.19.3(prisma@6.19.3(magicast@0.3.5)(typescript@5.9.3))(typescript@5.9.3)
@@ -614,8 +614,8 @@ packages:
     peerDependencies:
       hono: ^4 || ^5.0.0-0
 
-  '@hono/session@0.2.0':
-    resolution: {integrity: sha512-tn9OVxZb7PiQXwDFu4nSju9Mcjy0NP3ozrdGM/41YKTubW9kfjnBaib1kpygyU1lCuScP6PjCQ0AEfSDyEnr6A==}
+  '@hono/session@0.2.5':
+    resolution: {integrity: sha512-nfkYiyYOafu5cfv4ZSmjCgJHZ7bnUYWE1F2mywQEnkhnMQ9t0j7xERjz+CvCe57UzLGK2fagqS42yGoWv9FWVA==}
     peerDependencies:
       hono: '>=4.0.0'
 
@@ -2225,7 +2225,7 @@ snapshots:
     dependencies:
       hono: 4.13.26
 
-  '@hono/session@0.2.0(hono@4.13.26)':
+  '@hono/session@0.2.5(hono@4.13.26)':
     dependencies:
       hono: 4.13.26
       jose: 6.2.3
