@@ -1,6 +1,5 @@
 import { Hono } from 'hono'
 import { secureHeaders } from 'hono/secure-headers'
-import { logger as honoLogger } from 'hono/logger'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { createAdaptorServer } from '@hono/node-server'
 import { useSession, useSessionStorage } from '@hono/session'
@@ -30,10 +29,16 @@ hono.use('*', secureHeaders({
   crossOriginEmbedderPolicy: false,
 }))
 
-const logMiddleware = honoLogger((message) => logger.info(message))
 hono.use('*', async (c, next) => {
-  if (/\.(css|js|ico|png|woff2?)(\?.*)?$/.test(c.req.path)) return next()
-  return logMiddleware(c, next)
+  if (/\.(css|js|ico|png|woff2?)$/.test(c.req.path)) return next()
+
+  const { method, url } = c.req
+  const { pathname } = new URL(url)
+  logger.info(`<-- ${method} ${pathname}`)
+  const start = performance.now()
+  await next()
+  const elapsedMs = Math.round(performance.now() - start)
+  logger.info(`--> ${method} ${pathname} ${c.res.status} ${elapsedMs}ms`)
 })
 
 const authLimiter = rateLimiter({
