@@ -20,7 +20,7 @@ WebRTC DataChannel によるブラウザ間 P2P ファイル転送アプリ。
 
 ## 必要環境
 
-- Node.js 22 以上（`.nvmrc` 参照）
+- Node.js 22.12.0 以上（`.nvmrc` 参照）
 - pnpm（`corepack enable` で有効化）
 
 ## 開発
