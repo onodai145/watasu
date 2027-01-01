@@ -24,7 +24,11 @@ console.log(`[prisma] provider → ${provider}`)
 
 const prismaCli = join(dirname(require.resolve('prisma/package.json')), bin.prisma)
 for (const args of [['generate'], ['db', 'push', '--skip-generate']]) {
-  const result = spawnSync(process.execPath, [prismaCli, ...args], { stdio: 'inherit' })
-  if (result.error) throw result.error
-  if (result.status !== 0) process.exit(result.status ?? 1)
+  // Prisma の標準出力と標準エラーには接続情報が含まれることがある。
+  const { status } = spawnSync(process.execPath, [prismaCli, ...args], { stdio: 'ignore' })
+  if (status !== 0) {
+    const exitCode = status ?? 1
+    console.error(`[prisma] ${args.join(' ')} failed (exit code ${exitCode})`)
+    process.exit(exitCode)
+  }
 }
